@@ -1,0 +1,740 @@
+{
+  "name": "Dental Multi-Location SEO Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Daily Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Initialize workflow state and constants\nconst CLINICS = [\n  { name: 'Downtown', slug: 'downtown' },\n  { name: 'Northside', slug: 'northside' },\n  { name: 'Southside', slug: 'southside' },\n  { name: 'Eastside', slug: 'eastside' },\n  { name: 'Westside', slug: 'westside' }\n];\n\nconst SPECIALTIES = [\n  { name: 'Emergency', slug: 'emergency' },\n  { name: 'Implants', slug: 'implants' },\n  { name: 'Pediatric', slug: 'pediatric' },\n  { name: 'Cosmetic', slug: 'cosmetic' },\n  { name: 'Invisalign', slug: 'invisalign' }\n];\n\nconst YMYL_PAGES = ['emergency', 'implants'];\n\nreturn [{\n  json: {\n    clinics: CLINICS,\n    specialties: SPECIALTIES,\n    ymylPages: YMYL_PAGES,\n    workflowStartTime: new Date().toISOString(),\n    retryCount: 0,\n    maxRetries: 3\n  }\n}];"
+      },
+      "id": "init-constants",
+      "name": "Initialize Constants",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "property": [
+          {
+            "key": "startDate",
+            "value": "={{ $now.minus({days: 1}).toFormat('yyyy-MM-dd') }}"
+          },
+          {
+            "key": "endDate",
+            "value": "={{ $now.toFormat('yyyy-MM-dd') }}"
+          },
+          {
+            "key": "dimensions",
+            "value": "query,page"
+          },
+          {
+            "key": "rowLimit",
+            "value": "25000"
+          }
+        ],
+        "siteUrl": "={{ $env.GSC_SITE_URL }}"
+      },
+      "id": "gsc-query",
+      "name": "GSC: Query Performance",
+      "type": "n8n-nodes-base.googleSearchConsole",
+      "typeVersion": 1,
+      "position": [650, 200],
+      "onError": "continueErrorOutput",
+      "notes": "Fetches keyword and page performance data"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "property": [
+          {
+            "key": "startDate",
+            "value": "={{ $now.minus({days: 1}).toFormat('yyyy-MM-dd') }}"
+          },
+          {
+            "key": "endDate",
+            "value": "={{ $now.toFormat('yyyy-MM-dd') }}"
+          },
+          {
+            "key": "dimensions",
+            "value": "page"
+          }
+        ],
+        "siteUrl": "={{ $env.GSC_SITE_URL }}"
+      },
+      "id": "gsc-page",
+      "name": "GSC: Page Performance",
+      "type": "n8n-nodes-base.googleSearchConsole",
+      "typeVersion": 1,
+      "position": [650, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "property": [
+          {
+            "key": "startDate",
+            "value": "={{ $now.minus({days: 1}).toFormat('yyyy-MM-dd') }}"
+          },
+          {
+            "key": "endDate",
+            "value": "={{ $now.toFormat('yyyy-MM-dd') }}"
+          },
+          {
+            "key": "metrics",
+            "value": "sessions,conversions,conversionRate,bounceRate"
+          },
+          {
+            "key": "dimensions",
+            "value": "pagePath,pageTitle"
+          }
+        ],
+        "propertyId": "={{ $env.GA4_PROPERTY_ID }}"
+      },
+      "id": "ga4-metrics",
+      "name": "GA4: Metrics",
+      "type": "n8n-nodes-base.googleAnalytics",
+      "typeVersion": 1,
+      "position": [650, 400],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "method": "GET",
+        "url": "={{ $env.SEMRUSH_API_URL }}/reports/v1/projects/{{ $env.SEMRUSH_PROJECT_ID }}/keywords",
+        "options": {
+          "queryParameters": {
+            "date_from": "={{ $now.minus({days: 1}).toFormat('yyyy-MM-dd') }}",
+            "date_to": "={{ $now.toFormat('yyyy-MM-dd') }}"
+          }
+        }
+      },
+      "id": "semrush-keywords",
+      "name": "SEMrush: Keywords",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [650, 500],
+      "onError": "continueErrorOutput",
+      "notes": "Fetches keyword clusters and visibility data"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll"
+      },
+      "id": "merge-data-sources",
+      "name": "Merge Data Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data cleaning and normalization\nconst items = $input.all();\nconst constants = items.find(item => item.json.clinics)?.json || {};\nconst clinics = constants.clinics || [];\nconst specialties = constants.specialties || [];\n\n// Normalize location and specialty from URL slugs\nfunction normalizeLocation(url) {\n  if (!url) return null;\n  const urlLower = url.toLowerCase();\n  \n  for (const clinic of clinics) {\n    if (urlLower.includes(clinic.slug) || urlLower.includes(`/${clinic.slug}/`)) {\n      return clinic;\n    }\n  }\n  \n  // Regex fallback for inconsistent naming\n  const locationPatterns = {\n    'downtown': /downtown|dt|city-center/i,\n    'northside': /north|northside|north-end/i,\n    'southside': /south|southside|south-end/i,\n    'eastside': /east|eastside|east-end/i,\n    'westside': /west|westside|west-end/i\n  };\n  \n  for (const [key, pattern] of Object.entries(locationPatterns)) {\n    if (pattern.test(url)) {\n      return clinics.find(c => c.slug === key) || null;\n    }\n  }\n  \n  return null;\n}\n\nfunction normalizeSpecialty(url, title, query) {\n  const text = `${url} ${title || ''} ${query || ''}`.toLowerCase();\n  \n  for (const specialty of specialties) {\n    if (text.includes(specialty.slug) || text.includes(specialty.name.toLowerCase())) {\n      return specialty;\n    }\n  }\n  \n  return null;\n}\n\n// Process and clean data\nconst processedData = [];\nconst dataMap = new Map();\n\nfor (const item of items) {\n  const data = item.json;\n  \n  // Skip constants item\n  if (data.clinics) continue;\n  \n  // Extract URL from various sources\n  let url = data.page || data.pagePath || data.url || '';\n  const query = data.query || data.keyword || '';\n  const title = data.pageTitle || data.title || '';\n  \n  // Normalize location and specialty\n  const location = normalizeLocation(url);\n  const specialty = normalizeSpecialty(url, title, query);\n  \n  if (!location || !specialty) continue;\n  \n  // Create composite key for deduplication\n  const key = `${location.slug}-${specialty.slug}-${url}-${query}`;\n  \n  if (dataMap.has(key)) {\n    // Merge data for duplicate entries\n    const existing = dataMap.get(key);\n    existing.impressions = (existing.impressions || 0) + (data.impressions || 0);\n    existing.clicks = (existing.clicks || 0) + (data.clicks || 0);\n    existing.ctr = existing.clicks / existing.impressions || 0;\n    existing.position = existing.position || data.position || 0;\n    existing.conversions = (existing.conversions || 0) + (data.conversions || 0);\n    existing.bounceRate = existing.bounceRate || data.bounceRate || 0;\n    existing.visibility = existing.visibility || data.visibility || 0;\n  } else {\n    // Calculate CTR if missing\n    const impressions = data.impressions || 0;\n    const clicks = data.clicks || 0;\n    const ctr = impressions > 0 ? clicks / impressions : 0;\n    \n    dataMap.set(key, {\n      url: url,\n      query: query,\n      title: title,\n      location: location,\n      specialty: specialty,\n      impressions: impressions,\n      clicks: clicks,\n      ctr: ctr,\n      position: data.position || data.avgPosition || 0,\n      conversions: data.conversions || data.conversionValue || 0,\n      conversionRate: data.conversionRate || 0,\n      bounceRate: data.bounceRate || 0,\n      visibility: data.visibility || data.visibilityScore || 0,\n      keywordDifficulty: data.keywordDifficulty || 0,\n      healthScore: data.healthScore || 100,\n      date: data.date || new Date().toISOString().split('T')[0]\n    });\n  }\n}\n\n// Convert map to array and segment by location and specialty\nconst segmentedData = {};\n\nfor (const [key, data] of dataMap.entries()) {\n  const locKey = data.location.slug;\n  const specKey = data.specialty.slug;\n  \n  if (!segmentedData[locKey]) segmentedData[locKey] = {};\n  if (!segmentedData[locKey][specKey]) segmentedData[locKey][specKey] = [];\n  \n  segmentedData[locKey][specKey].push(data);\n}\n\nreturn Object.values(segmentedData).flatMap(locData => \n  Object.values(locData).flat()\n).map(data => ({ json: data }));"
+      },
+      "id": "clean-normalize",
+      "name": "Clean & Normalize Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// SEO Analysis Logic with Historical Comparison\nconst items = $input.all();\nconst constants = items.find(item => item.json.clinics)?.json || {};\nconst ymylPages = constants.ymylPages || [];\nconst clinics = constants.clinics || [];\n\n// Extract historical data if available (from previous run stored in Sheets)\nconst historicalData = new Map();\nconst currentData = [];\n\nfor (const item of items) {\n  const data = item.json;\n  if (data.clinics) continue; // Skip constants\n  \n  // Check if this is historical data (has historical flag or date from previous run)\n  if (data.isHistorical || (data.date && new Date(data.date) < new Date(Date.now() - 86400000))) {\n    const key = `${data.url || ''}-${data.query || ''}`;\n    historicalData.set(key, data);\n  } else {\n    currentData.push(data);\n  }\n}\n\n// Fallback baselines if no historical data\nconst BASELINE_CTR = 0.05;\nconst BASELINE_CONVERSION = 10;\nconst STAGNATION_THRESHOLD_DAYS = 7; // No change for 7+ days\n\nconst issues = [];\nconst keywordClusters = {};\nconst contentMap = new Map();\n\nfor (const data of currentData) {\n  const url = data.url || '';\n  const specialty = data.specialty?.slug || '';\n  const location = data.location?.slug || '';\n  const isYMYL = ymylPages.includes(specialty);\n  const isEmergency = specialty === 'emergency';\n  \n  // Get historical data for comparison\n  const historicalKey = `${url}-${data.query || ''}`;\n  const historical = historicalData.get(historicalKey);\n  \n  // Calculate historical baselines or use defaults\n  const histCtr = historical?.ctr || BASELINE_CTR;\n  const histConversions = historical?.conversions || BASELINE_CONVERSION;\n  const histPosition = historical?.position || data.position || 1;\n  const histImpressions = historical?.impressions || 0;\n  \n  // 1. Flag sharp CTR/conversion drops on YMYL pages (with emergency urgency)\n  if (isYMYL) {\n    const ctrDrop = historical ? ((histCtr - data.ctr) / histCtr) * 100 : ((BASELINE_CTR - data.ctr) / BASELINE_CTR) * 100;\n    const conversionDrop = historical ? ((histConversions - data.conversions) / histConversions) * 100 : ((BASELINE_CONVERSION - data.conversions) / BASELINE_CONVERSION) * 100;\n    \n    // Emergency pages have lower thresholds for urgency\n    const ctrThreshold = isEmergency ? 15 : 20;\n    const conversionThreshold = isEmergency ? 25 : 30;\n    \n    if (ctrDrop > ctrThreshold || conversionDrop > conversionThreshold) {\n      issues.push({\n        type: 'ymyl_drop',\n        url: url,\n        location: location,\n        specialty: specialty,\n        severity: isEmergency ? 'high' : (ctrDrop > 20 || conversionDrop > 30 ? 'high' : 'medium'),\n        ctrDrop: ctrDrop,\n        conversionDrop: conversionDrop,\n        currentCtr: data.ctr,\n        currentConversions: data.conversions,\n        isEmergency: isEmergency,\n        urgency: isEmergency ? 'URGENT: Emergency service page showing significant decline' : 'High priority YMYL issue'\n      });\n    }\n  }\n  \n  // 1b. Location-Intent Alignment Check\n  const query = data.query || '';\n  const queryLower = query.toLowerCase();\n  const locationName = data.location?.name || location || '';\n  const locationLower = locationName.toLowerCase();\n  \n  // Check if location-specific query doesn't match page location\n  const locationKeywords = ['near me', 'in ', locationLower, location];\n  const hasLocationIntent = locationKeywords.some(kw => queryLower.includes(kw.toLowerCase()));\n  \n  if (hasLocationIntent && !url.toLowerCase().includes(locationLower) && !url.toLowerCase().includes(location)) {\n    issues.push({\n      type: 'location_intent_mismatch',\n      url: url,\n      location: location,\n      specialty: specialty,\n      severity: 'medium',\n      query: query,\n      expectedLocation: location\n    });\n  }\n  \n  // 1c. Meta Title Mismatch Detection\n  const title = data.title || data.pageTitle || '';\n  const metaTitleMismatch = title && query && \n    !title.toLowerCase().includes(query.toLowerCase().split(' ')[0]) && \n    !title.toLowerCase().includes(specialty) &&\n    data.ctr < 0.03; // Low CTR suggests mismatch\n  \n  if (metaTitleMismatch) {\n    issues.push({\n      type: 'meta_mismatch',\n      url: url,\n      location: location,\n      specialty: specialty,\n      severity: 'medium',\n      title: title,\n      query: query,\n      ctr: data.ctr\n    });\n  }\n  \n  // 1d. Stagnation Detection (no change over time)\n  if (historical) {\n    const ctrChange = Math.abs(data.ctr - histCtr) / histCtr;\n    const impressionChange = histImpressions > 0 ? Math.abs(data.impressions - histImpressions) / histImpressions : 0;\n    const conversionChange = histConversions > 0 ? Math.abs(data.conversions - histConversions) / histConversions : 0;\n    \n    // Stagnation: less than 5% change in any metric over 7+ days\n    if (ctrChange < 0.05 && impressionChange < 0.05 && conversionChange < 0.05 && historical.date) {\n      const daysSince = (new Date() - new Date(historical.date)) / (1000 * 60 * 60 * 24);\n      if (daysSince >= STAGNATION_THRESHOLD_DAYS) {\n        issues.push({\n          type: 'stagnation',\n          url: url,\n          location: location,\n          specialty: specialty,\n          severity: 'low',\n          daysStagnant: Math.floor(daysSince),\n          currentCtr: data.ctr,\n          currentImpressions: data.impressions,\n          currentConversions: data.conversions\n        });\n      }\n    }\n  }\n  \n  // 2. Detect emerging keyword clusters (especially pediatric)\n  if (query && specialty === 'pediatric') {\n    const clusterKey = `${location}-${specialty}`;\n    if (!keywordClusters[clusterKey]) keywordClusters[clusterKey] = [];\n    \n    keywordClusters[clusterKey].push({\n      keyword: query,\n      impressions: data.impressions || 0,\n      clicks: data.clicks || 0,\n      position: data.position || 0,\n      url: url\n    });\n  }\n  \n  // 3. Identify duplicate content cannibalization risks\n  const contentKey = query.toLowerCase().trim();\n  if (contentKey) {\n    if (contentMap.has(contentKey)) {\n      const existing = contentMap.get(contentKey);\n      if (existing.url !== url && existing.location !== location) {\n        issues.push({\n          type: 'cannibalization',\n          keyword: query,\n          url1: existing.url,\n          url2: url,\n          location1: existing.location,\n          location2: location,\n          specialty: specialty,\n          severity: 'medium'\n        });\n      }\n    } else {\n      contentMap.set(contentKey, { url, location, specialty });\n    }\n  }\n  \n  // 4. Monitor appointment request drop (using historical comparison)\n  const conversionThreshold = historical ? histConversions * 0.7 : BASELINE_CONVERSION * 0.7;\n  if (data.conversions !== undefined && data.conversions < conversionThreshold) {\n    issues.push({\n      type: 'conversion_drop',\n      url: url,\n      location: location,\n      specialty: specialty,\n      severity: data.conversions < BASELINE_CONVERSION * 0.5 ? 'high' : 'medium',\n      currentConversions: data.conversions,\n      expectedConversions: BASELINE_CONVERSION\n    });\n  }\n  \n  // 5. Position drops (using historical comparison)\n  if (data.position && historical) {\n    const positionDrop = data.position - histPosition;\n    if (positionDrop > 3) {\n      issues.push({\n        type: 'position_drop',\n        url: url,\n        location: location,\n        specialty: specialty,\n        severity: positionDrop > 5 ? 'high' : 'medium',\n        currentPosition: data.position,\n        positionDrop: positionDrop\n      });\n    }\n  }\n  \n  // 6. CTR drops (using historical comparison)\n  const ctrThreshold = historical ? histCtr * 0.8 : BASELINE_CTR * 0.8;\n  if (data.ctr && data.ctr < ctrThreshold) {\n    const ctrDrop = historical ? ((histCtr - data.ctr) / histCtr) * 100 : ((BASELINE_CTR - data.ctr) / BASELINE_CTR) * 100;\n    if (ctrDrop > 20) {\n      issues.push({\n        type: 'ctr_drop',\n        url: url,\n        location: location,\n        specialty: specialty,\n        severity: 'high',\n        ctrDrop: ctrDrop,\n        currentCtr: data.ctr\n      });\n    }\n  }\n  \n  // 7. Impression surge with moderate CTR impact\n  if (data.impressions > 1000 && data.ctr < BASELINE_CTR * 0.9) {\n    issues.push({\n      type: 'impression_surge',\n      url: url,\n      location: location,\n      specialty: specialty,\n      severity: 'medium',\n      impressions: data.impressions,\n      ctr: data.ctr\n    });\n  }\n}\n\n// Process keyword clusters for pediatric specialty\nconst clusterIssues = [];\nfor (const [key, cluster] of Object.entries(keywordClusters)) {\n  if (cluster.length >= 5) { // Emerging cluster\n    const [location, specialty] = key.split('-');\n    clusterIssues.push({\n      type: 'keyword_cluster',\n      location: location,\n      specialty: specialty,\n      severity: 'medium',\n      keywords: cluster.slice(0, 10).map(k => k.keyword),\n      totalKeywords: cluster.length\n    });\n  }\n}\n\nreturn [...issues, ...clusterIssues].map(issue => ({ json: issue }));"
+      },
+      "id": "seo-analysis",
+      "name": "SEO Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Task Classification and Priority Assignment\nconst items = $input.all();\n\nconst tasks = [];\n\nfor (const item of items) {\n  const issue = item.json;\n  \n  let priority = 'low';\n  let assignee = 'VA';\n  let fixRecommendation = '';\n  \n  // Priority classification based on rules\n  if (issue.type === 'ymyl_drop' || \n      (issue.type === 'ctr_drop' && issue.ctrDrop > 20) ||\n      (issue.type === 'position_drop' && issue.positionDrop > 3) ||\n      (issue.type === 'conversion_drop' && issue.severity === 'high')) {\n    priority = 'high';\n  } else if (issue.type === 'impression_surge' || \n             issue.type === 'cannibalization' ||\n             issue.type === 'keyword_cluster') {\n    priority = 'medium';\n  } else {\n    priority = 'low';\n  }\n  \n  // Assignee routing based on issue type and priority\n  if (priority === 'high' && (issue.type === 'ymyl_drop' || issue.type === 'conversion_drop')) {\n    assignee = 'Manager';\n  } else if (issue.type === 'cannibalization' || issue.type === 'keyword_cluster') {\n    assignee = 'VA';\n  } else if (issue.type === 'ctr_drop' || issue.type === 'position_drop' || issue.type === 'impression_surge') {\n    assignee = 'Writer';\n  }\n  \n  // Map issue types to schema format\n  const issueTypeMap = {\n    'ctr_drop': 'CTR Drop',\n    'position_drop': 'CTR Drop', // Position drops often correlate with CTR\n    'conversion_drop': 'CTR Drop',\n    'ymyl_drop': 'CTR Drop',\n    'impression_surge': 'Impression Surge',\n    'cannibalization': 'Cannibalization',\n    'keyword_cluster': 'New Opportunity',\n    'stagnation': 'New Opportunity',\n    'meta_mismatch': 'CTR Drop',\n    'location_intent_mismatch': 'New Opportunity'\n  };\n  \n  const issueType = issueTypeMap[issue.type] || 'New Opportunity';\n  \n  // Map to schema Recommended Fix format\n  const fixMap = {\n    'ctr_drop': 'Re-optimize',\n    'position_drop': 'Re-optimize',\n    'conversion_drop': 'Re-optimize',\n    'ymyl_drop': 'Rewrite',\n    'impression_surge': 'Expand',\n    'cannibalization': 'Internal Links',\n    'keyword_cluster': 'Expand',\n    'stagnation': 'Expand',\n    'meta_mismatch': 'Re-optimize',\n    'location_intent_mismatch': 'Rewrite'\n  };\n  \n  const recommendedFix = fixMap[issue.type] || 'Re-optimize';\n  \n  // Generate detailed fix recommendation text\n  switch (issue.type) {\n    case 'ctr_drop':\n      fixRecommendation = 'Re-optimize: Review and optimize meta title and description to improve CTR. Consider A/B testing different messaging.';\n      break;\n    case 'position_drop':\n      fixRecommendation = 'Re-optimize: Improve on-page SEO, internal linking, and content quality. Check for technical issues.';\n      break;\n    case 'conversion_drop':\n      fixRecommendation = 'Re-optimize: Review conversion funnel, check for technical issues, optimize CTA placement and messaging.';\n      break;\n    case 'ymyl_drop':\n      fixRecommendation = 'Rewrite: URGENT - Review YMYL content for E-A-T signals, update author credentials, add citations.';\n      break;\n    case 'cannibalization':\n      fixRecommendation = 'Internal Links: Consolidate duplicate content or implement canonical tags. Redirect weaker page if appropriate.';\n      break;\n    case 'keyword_cluster':\n      fixRecommendation = 'Expand: Create cluster content strategy. Build internal linking between related pages.';\n      break;\n    case 'impression_surge':\n      fixRecommendation = 'Expand: Optimize meta tags and content to capitalize on increased visibility.';\n      break;\n    case 'stagnation':\n      fixRecommendation = 'Expand: Content showing no growth. Consider expanding with fresh information, updating statistics, or adding new sections.';\n      break;\n    case 'meta_mismatch':\n      fixRecommendation = 'Re-optimize: Meta title/description does not match page content or user intent. Update to align with actual content.';\n      break;\n    case 'location_intent_mismatch':\n      fixRecommendation = 'Rewrite: Page location does not match search intent. Review and rewrite to better align with location-specific queries.';\n      break;\n    default:\n      fixRecommendation = 'Re-optimize: Review and optimize based on specific issue type.';\n  }\n  \n  tasks.push({\n    json: {\n      url: issue.url || '',\n      location: issue.location || '',\n      specialty: issue.specialty || '',\n      issue: issueType,\n      issueDetails: JSON.stringify(issue),\n      fixRecommendation: recommendedFix,\n      fixRecommendationDetails: fixRecommendation,\n      priority: priority,\n      assignee: assignee,\n      notes: `Detected: ${issue.type}. Severity: ${issue.severity || priority}`,\n      lastUpdated: new Date().toISOString(),\n      createdAt: new Date().toISOString(),\n      timestamp: Date.now(), // For versioning\n      status: 'open'\n    }\n  });\n}\n\nreturn tasks;"
+      },
+      "id": "classify-tasks",
+      "name": "Classify Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "read",
+        "documentId": "={{ $env.GOOGLE_SHEETS_TASK_PIPELINE_ID }}",
+        "sheetName": "Tasks",
+        "options": {
+          "range": "A:Z"
+        }
+      },
+      "id": "read-existing-tasks",
+      "name": "Read Existing Tasks",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1650, 200],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll"
+      },
+      "id": "merge-tasks-data",
+      "name": "Merge Tasks Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deduplication Logic - Check against existing tasks\nconst items = $input.all();\n\n// Separate new tasks from existing tasks data\nconst newTasks = [];\nlet existingTasksData = null;\n\nfor (const item of items) {\n  const data = item.json;\n  // Check if this is a task (has url, location, specialty, issue)\n  if (data.url && data.location && data.specialty && data.issue) {\n    newTasks.push(data);\n  } else if (Array.isArray(data) || (data.values && Array.isArray(data.values))) {\n    existingTasksData = data.values || data;\n  }\n}\n\n// Parse existing tasks (assuming array of arrays from Sheets)\nconst existingTasks = [];\nif (existingTasksData && Array.isArray(existingTasksData)) {\n  // Skip header row if present\n  const startIdx = existingTasksData[0] && Array.isArray(existingTasksData[0]) ? 1 : 0;\n  for (let i = startIdx; i < existingTasksData.length; i++) {\n    const row = existingTasksData[i];\n    if (Array.isArray(row) && row.length >= 10) {\n      existingTasks.push({\n        url: row[0] || '',\n        location: row[1] || '',\n        specialty: row[2] || '',\n        issue: row[3] || '',\n        createdAt: row[9] || '',\n        status: row[10] || ''\n      });\n    }\n  }\n}\n\nconst fourteenDaysAgo = new Date();\nfourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 14);\n\nconst uniqueTasks = [];\n\nfor (const task of newTasks) {\n  // Check for duplicates within 14 days\n  const isDuplicate = existingTasks.some(existing => {\n    try {\n      const existingDate = existing.createdAt ? new Date(existing.createdAt) : new Date(0);\n      \n      return (\n        existing.url === task.url &&\n        existing.location === task.location &&\n        existing.specialty === task.specialty &&\n        existing.issue === task.issue &&\n        existingDate >= fourteenDaysAgo &&\n        existing.status !== 'closed'\n      );\n    } catch (e) {\n      return false;\n    }\n  });\n  \n  if (!isDuplicate) {\n    uniqueTasks.push(task);\n  }\n}\n\nreturn uniqueTasks.map(task => ({ json: task }));"
+      },
+      "id": "deduplicate-tasks",
+      "name": "Deduplicate Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-tasks",
+              "leftValue": "={{ $input.all().length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-tasks-exist",
+      "name": "Check Tasks Exist",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1850, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "append",
+        "documentId": "={{ $env.GOOGLE_SHEETS_TASK_PIPELINE_ID }}",
+        "sheetName": "Tasks",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "URL": "={{ $json.url }}",
+            "Location": "={{ $json.location }}",
+            "Specialty": "={{ $json.specialty }}",
+            "Issue Type": "={{ $json.issue }}",
+            "Recommended Fix": "={{ $json.fixRecommendation }}",
+            "Priority": "={{ $json.priority }}",
+            "Assignee": "={{ $json.assignee }}",
+            "Notes": "={{ $json.notes }}",
+            "Last Updated": "={{ $json.lastUpdated }}",
+            "Created At": "={{ $json.createdAt }}",
+            "Status": "={{ $json.status }}"
+          }
+        },
+        "options": {
+          "valueInputMode": "define"
+        }
+      },
+      "id": "write-tasks-sheets",
+      "name": "Write Tasks to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [2050, 250],
+      "onError": "continueErrorOutput",
+      "notes": "Inserts new tasks with conflict handling"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare Slack notifications grouped by specialty and priority\nconst items = $input.all();\n\nconst notifications = [];\nconst specialtyChannels = {\n  'emergency': '#seo-emergency',\n  'implants': '#seo-implants',\n  'pediatric': '#seo-pediatric',\n  'cosmetic': '#seo-cosmetic',\n  'invisalign': '#seo-invisalign'\n};\n\n// Group tasks by specialty and priority\nconst grouped = {};\n\nfor (const item of items) {\n  const task = item.json;\n  const specialty = task.specialty || 'general';\n  const priority = task.priority || 'low';\n  \n  if (!grouped[specialty]) grouped[specialty] = {};\n  if (!grouped[specialty][priority]) grouped[specialty][priority] = [];\n  \n  grouped[specialty][priority].push(task);\n}\n\n// Create structured notifications\nfor (const [specialty, priorities] of Object.entries(grouped)) {\n  const channel = specialtyChannels[specialty] || '#seo-general';\n  \n  for (const [priority, tasks] of Object.entries(priorities)) {\n    if (tasks.length === 0) continue;\n    \n    // Avoid alert noise - only send if high priority or multiple medium tasks\n    if (priority === 'low' && tasks.length < 3) continue;\n    \n    const taskList = tasks.map(t => \n      `• *${t.issue}* on ${t.url}\\n` +\n      `  Location: ${t.location} | Priority: ${t.priority}\\n` +\n      `  Fix: ${t.fixRecommendation}\\n` +\n      `  Assignee: ${t.assignee}`\n    ).join('\\n\\n');\n    \n    const message = `*🔍 SEO Alert: ${specialty.toUpperCase()} - ${priority.toUpperCase()} Priority*\\n\\n` +\n      `${tasks.length} new task(s) detected:\\n\\n${taskList}`;\n    \n    notifications.push({\n      json: {\n        channel: channel,\n        priority: priority,\n        specialty: specialty,\n        message: message,\n        taskCount: tasks.length,\n        tasks: tasks\n      }\n    });\n  }\n}\n\nreturn notifications;"
+      },
+      "id": "prepare-slack-notifications",
+      "name": "Prepare Slack Notifications",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2050, 350]
+    },
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "channel": "={{ $json.channel }}",
+        "text": "={{ $json.message }}",
+        "otherOptions": {
+          "username": "SEO Automation Bot",
+          "icon_emoji": ":tooth:"
+        }
+      },
+      "id": "send-slack-high",
+      "name": "Slack: High Priority",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2250, 200],
+      "onError": "continueErrorOutput",
+      "notes": "Sends high priority alerts"
+    },
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "channel": "={{ $json.channel }}",
+        "text": "={{ $json.message }}",
+        "otherOptions": {
+          "username": "SEO Automation Bot",
+          "icon_emoji": ":tooth:"
+        }
+      },
+      "id": "send-slack-medium",
+      "name": "Slack: Medium Priority",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2250, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "channel": "={{ $json.channel }}",
+        "text": "={{ $json.message }}",
+        "otherOptions": {
+          "username": "SEO Automation Bot",
+          "icon_emoji": ":tooth:"
+        }
+      },
+      "id": "send-slack-low",
+      "name": "Slack: Low Priority",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2250, 400],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-high",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "high",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "route-by-priority",
+      "name": "Route by Priority",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.1,
+      "position": [2250, 250],
+      "notes": "Routes notifications by priority level"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Error handling and retry logic wrapper\nconst items = $input.all();\nconst error = items[0]?.json?.error || items[0]?.json || {};\n\n// Try to get retry count from workflow context or default\nlet retryCount = 0;\ntry {\n  const constantsNode = $('init-constants');\n  if (constantsNode && constantsNode.first()) {\n    retryCount = constantsNode.first().json.retryCount || 0;\n  }\n} catch (e) {\n  // If node not found, use default\n  retryCount = 0;\n}\n\nconst maxRetries = 3;\n\n// Check if error is retryable\nconst retryableErrors = [\n  'timeout',\n  'rate limit',\n  '429',\n  '503',\n  '502',\n  'network',\n  'ECONNRESET',\n  'ETIMEDOUT',\n  'quota',\n  'rate_limit_exceeded'\n];\n\nconst errorMessage = JSON.stringify(error).toLowerCase();\nconst isRetryable = retryableErrors.some(err => errorMessage.includes(err));\n\nif (isRetryable && retryCount < maxRetries) {\n  // Exponential backoff: 2^retryCount seconds\n  const delaySeconds = Math.pow(2, retryCount);\n  \n  return [{\n    json: {\n      shouldRetry: true,\n      retryCount: retryCount + 1,\n      delaySeconds: delaySeconds,\n      error: error,\n      errorMessage: errorMessage\n    }\n  }];\n} else {\n  // Log error and continue\n  return [{\n    json: {\n      shouldRetry: false,\n      error: error,\n      handled: true,\n      retryCount: retryCount\n    }\n  }];\n}"
+      },
+      "id": "error-handler",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 500]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.delaySeconds || 1 }}",
+        "unit": "seconds"
+      },
+      "id": "retry-delay",
+      "name": "Retry Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2050, 500]
+    },
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "channel": "#seo-alerts",
+        "text": "={{ `⚠️ SEO Workflow Error: ${JSON.stringify($json.error)}` }}",
+        "otherOptions": {
+          "username": "SEO Automation Bot",
+          "icon_emoji": ":warning:"
+        }
+      },
+      "id": "slack-error-fallback",
+      "name": "Slack Error Fallback",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2250, 500],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "append",
+        "documentId": "={{ $env.GOOGLE_SHEETS_TASK_PIPELINE_ID }}",
+        "sheetName": "Error Log",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.toISO() }}",
+            "Error": "={{ JSON.stringify($json.error) }}",
+            "Retry Count": "={{ $json.retryCount || 0 }}",
+            "Handled": "={{ $json.handled || false }}"
+          }
+        }
+      },
+      "id": "log-error-sheets",
+      "name": "Log Error to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [2250, 600],
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "connections": {
+    "Daily Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Initialize Constants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initialize Constants": {
+      "main": [
+        [
+          {
+            "node": "GSC: Query Performance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "GSC: Page Performance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "GA4: Metrics",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "SEMrush: Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSC: Query Performance": {
+      "main": [
+        [
+          {
+            "node": "Merge Data Sources",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSC: Page Performance": {
+      "main": [
+        [
+          {
+            "node": "Merge Data Sources",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GA4: Metrics": {
+      "main": [
+        [
+          {
+            "node": "Merge Data Sources",
+            "type": "main",
+            "index": 2
+          },
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SEMrush: Keywords": {
+      "main": [
+        [
+          {
+            "node": "Merge Data Sources",
+            "type": "main",
+            "index": 3
+          },
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Data Sources": {
+      "main": [
+        [
+          {
+            "node": "Clean & Normalize Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean & Normalize Data": {
+      "main": [
+        [
+          {
+            "node": "SEO Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SEO Analysis": {
+      "main": [
+        [
+          {
+            "node": "Classify Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Tasks": {
+      "main": [
+        [
+          {
+            "node": "Read Existing Tasks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge Tasks Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Existing Tasks": {
+      "main": [
+        [
+          {
+            "node": "Merge Tasks Data",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Tasks Data": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Tasks": {
+      "main": [
+        [
+          {
+            "node": "Check Tasks Exist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Tasks Exist": {
+      "main": [
+        [
+          {
+            "node": "Write Tasks to Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Slack Notifications",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Slack Notifications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Tasks to Sheets": {
+      "main": [
+        [
+          {
+            "node": "Prepare Slack Notifications",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Slack Notifications": {
+      "main": [
+        [
+          {
+            "node": "Route by Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Priority": {
+      "main": [
+        [
+          {
+            "node": "Slack: High Priority",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: Medium Priority",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: Low Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Retry Delay",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack Error Fallback",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Error to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Delay": {
+      "main": [
+        [
+          {
+            "node": "Initialize Constants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-11-18T00:00:00.000Z",
+  "versionId": "1"
+}
